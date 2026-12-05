@@ -1,0 +1,115 @@
+STEP1-
+browser sends a request("give me index.html") then Server sends back a response and connection closes. 
+The server can never talk first , it only answers when the browser asks. 
+but what if server has something new to tell you ?  
+like  a new chat message arrived , a cricket score changes...etc
+
+WIth the plain HTTP , the browser has to keep asking again and again: "Anything new?" XXXX 
+this is called "polling". it wastes requests and still feels slow. 
+
+WebSockets and server-sent events(SSE) -> they keep connection open so the server can send data whenever it wants. 
+
+Normal HTTP = you call a shop , ask a question , get an answer , hang up .. for next question you have to call again. 
+
+SSE = you call a radio station and just listen . They talk you listen 
+
+WebSocket = a phone call . Both sides can talk anytime. 
+
+
+STEP2-
+SSE - the server pushes data to browser over one open connection.
+ One direction only Server->Browser
+Browser can not send message back on this connection. If it needs to send something , it uses a normal HTTP request 
+
+//
+const source = new EventSource("/events");
+source.onmessage=(e)=>{ console.log("Got:",e.data) ; }
+//
+
+SSE has Auto-reconnect: if the connection drops , the browser reconnects by itself. 
+Use when need of Live Scores , notifications , live dashboards ...etc
+
+STEP3:
+(phone call . both sides talk anytime )
+WebSocket is two-way. Both browser and server can send message anytime , on the same connection.
+
+How it starts:
+A websocket begins as a normal HTTP request , then upgrades:
+Browser says : "Hey server can we switch to websocket? (HandShake)
+Server says   :  "Yes switching"
+The connection now stays open , and HTTP is no longer used on it.
+
+/////
+const socket = new WebSocket("ws://localhost:3000");
+
+/ connection opened
+socket.onopen = () => {
+  socket.send("Hello server!");
+};
+
+/ message from server
+socket.onmessage = (e) => {
+  console.log("Got:", e.data);
+};
+
+/ connection closed
+socket.onclose = () => {
+  console.log("Disconnected");
+};
+///
+
+
+No Auto-Reconnects . 
+Needs a WebSocket-aware server (libraries like ws or socket,io )
+
+Use when ChatApps , Multiplayer gams , live collaboration(google Docs) 
+
+one-way updates = SSE. Two-way conversation = WebSocket.
+
+
+
+Content-Type: text/event-stream tells the browser "this is SSE, keep it open"
+
+res.write(...) sends a message without closing the connection (normal HTTP would use res.end())
+
+\n\n (blank line) marks the end of one message
+
+req.on("close") runs when the browser leaves, so we stop the timer and don't waste memory
+
+EventSource in the browser + res.write() on the server = live updates.
+
+Unlike SSE, Node.js has no built-in WebSocket server, so we use the popular ws library.
+
+new WebSocketServer({ port: 3000 }) starts the server
+
+"connection" event fires every time a browser connects. socket is that one browser's connection
+
+socket.on("message", ...) runs when the browser sends something
+
+socket.send(...) sends a message back to that browser
+
+data.toString() is needed because ws gives you the message as a Buffer, not plain text
+
+WebSocket server = listen for message, reply with socket.send().
+
+broadcast = loop over wss.clients and send() to each open one.
+We now also import WebSocket from ws (needed for the OPEN check)
+wss.clients is the list of all connected browsers
+client.readyState === WebSocket.OPEN makes sure we only send to clients whose connection is still alive
+The server now sends back the plain text, not "server got: ..."
+
+
+JSON.stringify() before sending, JSON.parse() after receiving.
+
+
+Remember in Step 8, when you stopped the server, the page showed Disconnected and stayed dead until you refreshed? SSE reconnects by itself, but WebSocket doesn't. So we write it ourselves.
+
+The idea:
+When the connection closes, wait a few seconds, then create a new WebSocket. To make this easy, we put the connection code inside a function called connect().
+
+
+
+socket is now declared at the top with let, so we can replace it with a new connection later
+connect() creates the WebSocket and sets up all the handlers
+In onclose, setTimeout(connect, 3000) calls connect() again after 3 seconds
+The Send button checks socket.readyState first, so you don't try to send on a dead connection

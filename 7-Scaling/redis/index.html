@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Socket.IO + Redis Chat</title>
+</head>
+<body>
+  <h1>Socket.IO + Redis Chat</h1>
+  <p id="serverInfo">Connecting...</p>
+
+  <input type="text" id="room" placeholder="Room name" />
+  <button id="join">JOIN</button>
+  <br /><br />
+
+  <input type="text" id="name" placeholder="Your name" />
+  <input type="text" id="msg" placeholder="Type a message" />
+  <button id="send">SEND</button>
+
+  <ul id="list"></ul>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    let currentRoom = null;
+
+    function addToList(text) {
+      const li = document.createElement("li");
+      li.textContent = text;
+      document.getElementById("list").appendChild(li);
+    }
+
+    socket.on("server-info", (info) => {
+      document.getElementById("serverInfo").textContent =
+        "You are connected to the server on port " + info.port;
+    });
+
+    socket.on("connect", () => {
+      addToList("Connected!");
+      // after a reconnect, the server forgot our room, so join again
+      if (currentRoom) {
+        socket.emit("join", currentRoom);
+      }
+    });
+
+    socket.on("disconnect", () => {
+      addToList("Disconnected. Reconnecting...");
+    });
+
+    socket.on("chat", (msg) => {
+      addToList("[server " + msg.server + "] " + msg.name + ": " + msg.text);
+    });
+
+    document.getElementById("join").onclick = () => {
+      const room = document.getElementById("room").value;
+      if (!room) return;
+
+      currentRoom = room;
+      socket.emit("join", room);
+      addToList("Joined room: " + room);
+    };
+
+    document.getElementById("send").onclick = () => {
+      if (!currentRoom) {
+        addToList("Join a room first.");
+        return;
+      }
+
+      const name = document.getElementById("name").value || "Anonymous";
+      const text = document.getElementById("msg").value;
+
+      socket.emit("chat", { name, text });
+      document.getElementById("msg").value = "";
+    };
+  </script>
+</body>
+</html>

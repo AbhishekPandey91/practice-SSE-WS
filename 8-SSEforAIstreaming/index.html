@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Streaming Chat</title>
+  <style>
+    #answer {
+      white-space: pre-wrap; /* keep new lines from the AI */
+      margin-top: 20px;
+      max-width: 700px;
+    }
+  </style>
+</head>
+<body>
+  <h1>AI Streaming Chat</h1>
+
+  <input type="text" id="question" placeholder="Ask something" size="50" />
+  <button id="ask">ASK</button>
+
+  <div id="answer"></div>
+
+  <script>
+    const questionInput = document.getElementById("question");
+    const askButton = document.getElementById("ask");
+    const answerBox = document.getElementById("answer");
+
+    async function ask() {
+      const message = questionInput.value.trim();
+      if (!message) return;
+
+      answerBox.textContent = "";
+      askButton.disabled = true;
+
+      try {
+        // fetch can send a POST body AND read the reply piece by piece
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message }),
+        });
+
+        if (!res.ok) throw new Error("Server error " + res.status);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          // each SSE message ends with a blank line
+          const events = buffer.split("\n\n");
+          buffer = events.pop(); // keep the incomplete part
+
+          for (const ev of events) {
+            if (!ev.startsWith("data: ")) continue;
+
+            const payload = ev.slice(6);
+            if (payload === "[DONE]") continue;
+
+            const data = JSON.parse(payload);
+            if (data.error) {
+              answerBox.textContent += "\n[Error] " + data.error;
+            } else {
+              answerBox.textContent += data.text;
+            }
+          }
+        }
+      } catch (err) {
+        answerBox.textContent = "Error: " + err.message;
+      } finally {
+        askButton.disabled = false;
+      }
+    }
+
+    askButton.onclick = ask;
+    questionInput.onkeydown = (e) => {
+      if (e.key === "Enter") ask();
+    };
+  </script>
+</body>
+</html>

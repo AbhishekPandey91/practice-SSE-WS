@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket Chat</title>
+</head>
+<body>
+
+    <h1>WebSocket chat</h1>
+
+    <input id="token" placeholder="Paste token  here" />
+    <button id="connectBtn">Connect</button>
+    <br /><br />
+
+    <input id="room" placeholder="Room name" />
+    <button id="join">Join</button>
+    <br /><br />
+
+
+    <input id="name" placeholder="Your name" />
+    <input id="msg" placeholder="Type a message" />
+    <button id="send">Send</button>
+
+    <ul id="list"></ul>
+
+
+    <script>
+        let socket;
+        let token = null;
+        let currentRoom = null;
+
+        function addToList(text){
+            const li= document.createElement("li");
+            li.textContent=text;
+            document.getElementById("list").appendChild(li);
+        }
+
+        function connect(){
+            socket= new WebSocket("ws://localhost:3000?token="+token);
+
+            socket.onopen= ()=>{
+                addToList("Connected!");
+                // if we were in a room before , join it again 
+                if(currentRoom){
+                    socket.send(JSON.stringify(
+                        {
+                            type:"join",
+                            room:currentRoom
+                        }
+                    ))
+                }
+            };
+
+            socket.onmessage= (e)=>{
+                const msg = JSON.parse(e.data);
+                addToList(msg.name + "." + msg.text);
+            };
+
+            socket.onclose= (e)=>{
+                if(e.code===1008){
+                    addToList("INvalid token. Not retrying.");
+                    return ;
+                }
+                addToList("Disconnected. Retrying in 3 seconds...");
+                setTimeout(connect, 3000);
+
+            };
+        }
+        
+         document.getElementById("connectBtn").onclick = () => {
+        token = document.getElementById("token").value;
+        connect();
+        };
+
+        document.getElementById("join").onclick = () => {
+            if (!socket || socket.readyState !== WebSocket.OPEN) {
+                addToList("Connect first.");
+                return;
+            }
+
+            const room = document.getElementById("room").value;
+            if(!room) return;
+
+            currentRoom = room; 
+
+            socket.send ( JSON.stringify(
+                {
+                    type:"join", 
+                    room 
+                }
+            ));
+            addToList("Joined room: "+room);
+        }
+
+        document.getElementById("send").onclick = ()=>{
+            if(socket.readyState !== WebSocket.OPEN){
+                addToList("Not connected yet,try again.");
+                return ;
+            }
+            if(!currentRoom){
+                addToList("Join a room first");
+                return;
+            }
+
+            const name = document.getElementById("name").value || "Anonymous";
+            const text = document.getElementById("msg").value;
+
+            socket.send(JSON.stringify(
+                {
+                    type:"chat",
+                    name, text
+                }
+            ));
+            document.getElementById("msg").value = "";
+        };
+    </script>
+</body>
+</html>

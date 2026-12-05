@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>SSE Demo</title>
+</head>
+<body>
+  <h1>Live Messages</h1>
+  <ul id="list"></ul>
+
+  <script>
+    const source = new EventSource("/events");
+    source.onmessage= (e)=>{
+        const li= document.createElement("li");
+        li.textContent= e.data; 
+        document.getElementById("list").appendChild(li);
+    };
+  </script>
+</body>
+</html>

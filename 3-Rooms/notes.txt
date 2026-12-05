@@ -1,0 +1,34 @@
+In your chat app, the broadcast sends every message to everyone connected. -> 
+wss.clients.forEach((client) => client.send(text));
+That is fine for one chat. But real apps have many separate groups:
+
+A WhatsApp-style app with many different group chats
+A game with many different matches running at once
+A cricket app where each match has its own live score page
+If a message from the "Cricket" group goes to people in the "Coding" group, that is wrong. People should only get messages from the group they joined.
+
+The solution: rooms
+
+A room is just a group name. Each connected user belongs to one room (or more). When a message arrives, the server sends it only to users in the same room.
+
+What we need to build this
+
+Only two small things:
+
+Each user tells the server which room they want to join
+The server remembers each user's room, and when broadcasting, it checks the room before sending
+
+Key idea: on join, save socket.room. On chat, send only to clients whose room matches.
+
+
+STEP 3:
+
+Join a room from the browser
+
+Now the page needs to tell the server which room to join, and send chat messages with type: "chat".
+
+
+currentRoom remembers which room you joined
+The Join button sends { type: "join", room }
+The Send button now sends { type: "chat", name, text }
+Inside onopen, if currentRoom is set, we join again. This matters because after auto-reconnect, the server has a brand new socket with room = null, so it forgets you. Without this, you would reconnect but stop receiving messages
