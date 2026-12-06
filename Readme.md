@@ -107,7 +107,7 @@ For folders that use the `ws` package, open the HTML page and connect to `ws://l
 ```powershell
 cd 2-ws
 npm install
-node server.js
+node wsServer.js
 ```
 
 Replace `server.js` with the entry file used by that folder if it differs.
