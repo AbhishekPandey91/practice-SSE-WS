@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reconnect Without Missing Messages</title>
+</head>
+<body>
+  <h1>Reconnect Without Missing Messages</h1>
+  <p id="status">Connecting...</p>
+  <p id="info"></p>
+
+  <input type="text" id="room" placeholder="Room name" />
+  <button id="join">JOIN</button>
+  <br /><br />
+
+  <input type="text" id="name" placeholder="Your name" />
+  <input type="text" id="msg" placeholder="Type a message" />
+  <button id="send">SEND</button>
+
+  <ul id="list"></ul>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+
+    const REQUEST_TIMEOUT = 5000; // wait for join/sync replies
+    const ACK_TIMEOUT = 4000;     // wait for a send confirmation
+    const MAX_ATTEMPTS = 3;       // tries per message
+
+    const statusEl = document.getElementById("status");
+    const infoEl = document.getElementById("info");
+    const listEl = document.getElementById("list");
+
+    let currentRoom = null;
+    let messages = new Map(); // seq -> message (the same seq can never repeat)
+    let lastSeq = 0;          // highest seq we have seen in this room
+    let syncToken = 0;        // lets us cancel an old sync
+
+    function wait(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function newId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+      return Date.now() + "-" + Math.random().toString(16).slice(2);
+    }
+
+    // send an event and wait for the server's reply (or time out)
+    function request(event, payload, timeout) {
+      return new Promise((resolve, reject) => {
+        socket.timeout(timeout).emit(event, payload, (err, res) => {
+          if (err) reject(err);
+          else resolve(res);
+        });
+      });
+    }
+
+    // draw the list, always sorted by seq (the real order)
+    function render() {
+      const sorted = [...messages.values()].sort((a, b) => a.seq - b.seq);
+      listEl.innerHTML = "";
+
+      for (const m of sorted) {
+        const li = document.createElement("li");
+        const time = new Date(m.createdAt).toLocaleTimeString();
+        li.textContent = "#" + m.seq + " [" + time + "] " + m.name + ": " + m.text;
+        listEl.appendChild(li);
+      }
+    }
+
+    // add one message, skipping repeats. Returns true if it was new.
+    function addMessage(m) {
+      if (messages.has(m.seq)) return false;
+
+      messages.set(m.seq, m);
+      if (m.seq > lastSeq) lastSeq = m.seq;
+      return true;
+    }
+
+    // join the room, then catch up from the database
+    async function enterRoom(room, isRejoin) {
+      const token = ++syncToken;
+      infoEl.textContent = isRejoin ? "Catching up..." : "Joining...";
+
+      try {
+        // 1. join first, so live messages start arriving right away
+        const joined = await request("join", room, REQUEST_TIMEOUT);
+        if (token !== syncToken) return;
+        if (!joined.ok) throw new Error(joined.error);
+
+        // 2. read from the database. First visit: latest messages.
+        //    Reconnect: everything after the last message we saw.
+        let cursor = isRejoin && lastSeq > 0 ? lastSeq : null;
+        let recovered = 0;
+
+        while (true) {
+          const res = await request("sync", { afterSeq: cursor }, REQUEST_TIMEOUT);
+          if (token !== syncToken) return;
+          if (!res.ok) throw new Error(res.error);
+
+          for (const m of res.messages) {
+            if (addMessage(m)) recovered++;
+          }
+          render();
+
+          // more pages waiting? ask again, from the last one we got
+          if (!res.hasMore || res.messages.length === 0) break;
+          cursor = res.messages[res.messages.length - 1].seq;
+        }
+
+        infoEl.textContent = isRejoin
+          ? "Up to date. Recovered " + recovered + " missed message(s)."
+          : "In room: " + room;
+      } catch (err) {
+        if (token !== syncToken) return;
+
+        infoEl.textContent = "Could not sync (" + err.message + "). Retrying...";
+        setTimeout(() => {
+          if (token === syncToken && socket.connected) enterRoom(room, true);
+        }, 3000);
+      }
+    }
+
+    // send one message, retrying with the SAME clientId
+    async function sendMessage(name, text) {
+      const payload = { clientId: newId(), name, text };
+
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        try {
+          const res = await request("chat", payload, ACK_TIMEOUT);
+          if (res && res.ok) return true;
+
+          if (res && res.error === "NO_ROOM") {
+            await wait(1000); // still rejoining, try again
+            continue;
+          }
+          break; // the server said no
+        } catch (err) {
+          // no reply in time: loop and try again (same clientId = no duplicate)
+        }
+      }
+
+      infoEl.textContent = "Message could not be sent: " + text;
+      return false;
+    }
+
+    socket.on("connect", () => {
+      statusEl.textContent = "Connected!";
+      // the server forgot our room, so join again and catch up
+      if (currentRoom) enterRoom(currentRoom, true);
+    });
+
+    socket.on("disconnect", () => {
+      statusEl.textContent = "Disconnected. Reconnecting...";
+    });
+
+    // a live message from the room
+    socket.on("chat", (m) => {
+      if (addMessage(m)) render();
+    });
+
+    document.getElementById("join").onclick = () => {
+      const room = document.getElementById("room").value.trim();
+      if (!room) return;
+
+      // a new room: start with a clean screen
+      currentRoom = room;
+      messages = new Map();
+      lastSeq = 0;
+      render();
+
+      enterRoom(room, false);
+    };
+
+    document.getElementById("send").onclick = () => {
+      if (!currentRoom) {
+        infoEl.textContent = "Join a room first.";
+        return;
+      }
+
+      const name = document.getElementById("name").value || "Anonymous";
+      const input = document.getElementById("msg");
+      const text = input.value.trim();
+      if (!text) return;
+
+      input.value = "";
+      sendMessage(name, text);
+    };
+  </script>
+</body>
+</html>

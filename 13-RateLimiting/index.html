@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rate Limiting Demo</title>
+</head>
+<body>
+  <h1>Rate Limiting Demo</h1>
+  <p id="status">Not logged in.</p>
+  <p id="info"></p>
+
+  <input type="text" id="loginName" placeholder="Pick a name" />
+  <button id="login">LOGIN</button>
+  <br /><br />
+
+  <input type="text" id="room" placeholder="Room name" />
+  <button id="join">JOIN</button>
+  <br /><br />
+
+  <input type="text" id="msg" placeholder="Type a message" />
+  <button id="send">SEND</button>
+  <button id="flood12">Send 12 fast</button>
+  <button id="flood40">Send 40 fast</button>
+
+  <ul id="list"></ul>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const statusEl = document.getElementById("status");
+    const infoEl = document.getElementById("info");
+    const listEl = document.getElementById("list");
+
+    let socket = null;
+    let token = null;
+    let currentRoom = null;
+
+    function addLine(text) {
+      const li = document.createElement("li");
+      li.textContent = text;
+      listEl.appendChild(li);
+    }
+
+    // turn a server error code into a friendly sentence
+    function explain(res) {
+      switch (res.error) {
+        case "RATE_LIMITED":
+          return "Slow down. Try again in " + (res.retryAfterMs / 1000).toFixed(1) + " s.";
+        case "BANNED":
+          return "Too many violations. You are blocked for a while.";
+        case "NO_ROOM":
+          return "Join a room first.";
+        case "TOO_LONG":
+          return "Message is too long (max " + res.max + " characters).";
+        case "INVALID_ROOM":
+          return "Room names use letters, numbers, - and _ (max 30).";
+        case "INVALID":
+          return "Invalid message.";
+        case "NO_REPLY":
+          return "No reply from the server.";
+        default:
+          return "Error: " + res.error;
+      }
+    }
+
+    // send an event and wait for the server's reply
+    function request(event, payload) {
+      return new Promise((resolve, reject) => {
+        if (!socket || !socket.connected) {
+          return reject(new Error("Not connected"));
+        }
+        socket.timeout(5000).emit(event, payload, (err, res) => {
+          if (err) reject(err);
+          else resolve(res);
+        });
+      });
+    }
+
+    async function joinRoom(room) {
+      try {
+        const res = await request("join", room);
+        if (res.ok) {
+          currentRoom = room;
+          infoEl.textContent = "In room: " + room;
+        } else {
+          infoEl.textContent = explain(res);
+        }
+      } catch (err) {
+        infoEl.textContent = "Join failed: " + err.message;
+      }
+    }
+
+    function connectSocket() {
+      if (socket) {
+        socket.removeAllListeners();
+        socket.disconnect();
+      }
+
+      // the token is read again on every (re)connect
+      socket = io({ auth: (cb) => cb({ token }) });
+
+      socket.on("connect", () => {
+        statusEl.textContent = "Connected.";
+        if (currentRoom) joinRoom(currentRoom);
+      });
+
+      socket.on("ready", (info) => {
+        addLine("Logged in as " + info.name + " (server port " + info.port + ")");
+      });
+
+      socket.on("connect_error", (err) => {
+        if (err.message === "BANNED") {
+          const secs = err.data && err.data.retryAfterSec;
+          statusEl.textContent = "You are banned. Try again in about " + secs + " s.";
+        } else if (err.message === "TOO_MANY_CONNECTIONS") {
+          statusEl.textContent = "Too many connections from your network. Wait a bit.";
+        } else if (err.message === "UNAUTHORIZED") {
+          statusEl.textContent = "Login expired. Click LOGIN again.";
+        } else {
+          statusEl.textContent = "Connection error: " + err.message;
+        }
+      });
+
+      socket.on("banned", (d) => {
+        statusEl.textContent =
+          "You were banned for " + d.retryAfterSec + " s because of too many messages.";
+      });
+
+      socket.on("kicked", (d) => {
+        statusEl.textContent = d.reason;
+      });
+
+      socket.on("disconnect", (reason) => {
+        addLine("Disconnected (" + reason + ")");
+      });
+
+      socket.on("chat", (m) => addLine(m.name + ": " + m.text));
+    }
+
+    document.getElementById("login").onclick = async () => {
+      const name = document.getElementById("loginName").value.trim();
+      if (!name) return;
+
+      try {
+        const res = await fetch("/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          statusEl.textContent = data.error || "Login failed.";
+          return;
+        }
+
+        token = data.token;
+        connectSocket();
+      } catch (err) {
+        statusEl.textContent = "Login failed: " + err.message;
+      }
+    };
+
+    document.getElementById("join").onclick = () => {
+      const room = document.getElementById("room").value.trim();
+      if (room) joinRoom(room);
+    };
+
+    async function sendOne(text) {
+      try {
+        return await request("chat", { text });
+      } catch (err) {
+        return { ok: false, error: "NO_REPLY" };
+      }
+    }
+
+    document.getElementById("send").onclick = async () => {
+      const input = document.getElementById("msg");
+      const text = input.value.trim();
+      if (!text) return;
+
+      const res = await sendOne(text);
+      if (res.ok) {
+        input.value = "";
+        infoEl.textContent = "";
+      } else {
+        infoEl.textContent = explain(res);
+      }
+    };
+
+    // send many messages at the same moment, then count what happened
+    async function flood(n) {
+      if (!currentRoom) {
+        infoEl.textContent = "Join a room first.";
+        return;
+      }
+
+      infoEl.textContent = "Sending " + n + " messages as fast as possible...";
+
+      const results = await Promise.all(
+        Array.from({ length: n }, (_, i) => sendOne("flood " + (i + 1)))
+      );
+
+      const accepted = results.filter((r) => r.ok).length;
+      const limited = results.filter((r) => r.error === "RATE_LIMITED").length;
+      const banned = results.filter((r) => r.error === "BANNED").length;
+      const other = n - accepted - limited - banned;
+
+      infoEl.textContent =
+        "Sent " + n + ": " + accepted + " accepted, " + limited +
+        " rate limited, " + banned + " blocked, " + other + " other.";
+    }
+
+    document.getElementById("flood12").onclick = () => flood(12);
+    document.getElementById("flood40").onclick = () => flood(40);
+  </script>
+</body>
+</html>

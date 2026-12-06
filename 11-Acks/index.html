@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Acks, Retries and Duplicates</title>
+</head>
+<body>
+  <h1>Acks, Retries and Duplicates</h1>
+  <p id="status">Connecting...</p>
+
+  <input type="text" id="room" placeholder="Room name" />
+  <button id="join">JOIN</button>
+  <br /><br />
+
+  <input type="text" id="name" placeholder="Your name" />
+  <input type="text" id="msg" placeholder="Type a message" />
+  <button id="send">SEND</button>
+
+  <ul id="list"></ul>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+
+    const MAX_ATTEMPTS = 3;   // how many times we try one message
+    const ACK_TIMEOUT = 3000; // wait this long for the ack (milliseconds)
+
+    const list = document.getElementById("list");
+    const status = document.getElementById("status");
+
+    let currentRoom = null;
+
+    // my own messages that are waiting for an ack: clientId -> item
+    const pending = new Map();
+
+    // a unique id, made ONCE per message
+    function newId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+      return Date.now() + "-" + Math.random().toString(16).slice(2);
+    }
+
+    // update the small status text next to my message
+    function setStatus(clientId, state, attempt) {
+      const item = pending.get(clientId);
+      if (!item) return;
+
+      item.retryBtn.style.display = "none";
+
+      if (state === "sending") {
+        item.statusEl.textContent = "Sending...";
+      } else if (state === "retrying") {
+        item.statusEl.textContent =
+          "No reply, retrying (" + attempt + "/" + MAX_ATTEMPTS + ")...";
+      } else if (state === "sent") {
+        item.statusEl.textContent = "Sent ✓";
+      } else if (state === "failed") {
+        item.statusEl.textContent = "Failed ✗ ";
+        item.retryBtn.style.display = "inline";
+      }
+    }
+
+    // send one message, and retry when no ack arrives
+    function trySend(clientId, attempt) {
+      const item = pending.get(clientId);
+      if (!item || item.done) return;
+
+      setStatus(clientId, attempt === 1 ? "sending" : "retrying", attempt);
+
+      // the SAME payload (same clientId) is used on every retry
+      socket.timeout(ACK_TIMEOUT).emit("chat", item.payload, (err, res) => {
+        if (item.done) return;
+
+        // 1. no reply in time: try again, or give up
+        if (err) {
+          if (attempt < MAX_ATTEMPTS) {
+            trySend(clientId, attempt + 1);
+          } else {
+            setStatus(clientId, "failed");
+          }
+          return;
+        }
+
+        // 2. the server is not ready yet (room not rejoined): try again soon
+        if (res && res.error === "NO_ROOM" && attempt < MAX_ATTEMPTS) {
+          setTimeout(() => trySend(clientId, attempt + 1), 1000);
+          return;
+        }
+
+        // 3. stored
+        if (res && res.ok) {
+          item.done = true;
+          setStatus(clientId, "sent");
+          return;
+        }
+
+        // 4. the server said no
+        setStatus(clientId, "failed");
+      });
+    }
+
+    // show my own message at once, then send it
+    function sendMessage(name, text) {
+      const payload = { clientId: newId(), name, text };
+
+      const li = document.createElement("li");
+      const textEl = document.createElement("span");
+      const statusEl = document.createElement("small");
+      const retryBtn = document.createElement("button");
+
+      textEl.textContent = "[you] " + name + ": " + text + "  ";
+      retryBtn.textContent = "Retry";
+      retryBtn.style.display = "none";
+
+      li.append(textEl, statusEl, retryBtn);
+      list.appendChild(li);
+
+      const item = { payload, statusEl, retryBtn, done: false };
+      pending.set(payload.clientId, item);
+
+      // manual retry after "Failed": same clientId, so no duplicate
+      retryBtn.onclick = () => {
+        item.done = false;
+        trySend(payload.clientId, 1);
+      };
+
+      trySend(payload.clientId, 1);
+    }
+
+    socket.on("connect", () => {
+      status.textContent = "Connected!";
+      // after a reconnect the server forgot our room, so join again
+      if (currentRoom) {
+        socket.emit("join", currentRoom);
+      }
+    });
+
+    socket.on("disconnect", () => {
+      status.textContent = "Disconnected. Reconnecting...";
+    });
+
+    // a message from the room
+    socket.on("chat", (msg) => {
+      // my own message is already on screen, so skip it
+      if (pending.has(msg.clientId)) return;
+
+      const li = document.createElement("li");
+      li.textContent = msg.name + ": " + msg.text;
+      list.appendChild(li);
+    });
+
+    document.getElementById("join").onclick = () => {
+      const room = document.getElementById("room").value.trim();
+      if (!room) return;
+
+      currentRoom = room;
+      socket.emit("join", room);
+      status.textContent = "In room: " + room;
+    };
+
+    document.getElementById("send").onclick = () => {
+      if (!currentRoom) {
+        status.textContent = "Join a room first.";
+        return;
+      }
+
+      const name = document.getElementById("name").value || "Anonymous";
+      const text = document.getElementById("msg").value.trim();
+      if (!text) return;
+
+      sendMessage(name, text);
+      document.getElementById("msg").value = "";
+    };
+  </script>
+</body>
+</html>

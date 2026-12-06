@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chat with MongoDB</title>
+</head>
+<body>
+  <h1>Chat with MongoDB</h1>
+  <p id="status">Connecting...</p>
+
+  <input type="text" id="room" placeholder="Room name" />
+  <button id="join">JOIN</button>
+  <br /><br />
+
+  <input type="text" id="name" placeholder="Your name" />
+  <input type="text" id="msg" placeholder="Type a message" />
+  <button id="send">SEND</button>
+
+  <br /><br />
+  
+  <button id="older" style="display: none">Load older messages</button>
+
+  <ul id="list"></ul>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const list = document.getElementById("list");
+    const olderBtn = document.getElementById("older");
+    const status = document.getElementById("status");
+
+    let currentRoom = null;
+    let oldestTime = null; // createdAt of the oldest message on screen
+
+    function makeItem(msg) {
+      const li = document.createElement("li");
+      const time = new Date(msg.createdAt).toLocaleTimeString();
+      li.textContent = "[" + time + "] " + msg.name + ": " + msg.text;
+      return li;
+    }
+
+    socket.on("connect", () => {
+      status.textContent = "Connected!";
+      // after a reconnect the server forgot our room, so join again
+      if (currentRoom) {
+        socket.emit("join", currentRoom);
+      }
+    });
+
+    socket.on("disconnect", () => {
+      status.textContent = "Disconnected. Reconnecting...";
+    });
+
+    // the last messages of the room, sent when we join
+    socket.on("history", (data) => {
+      list.innerHTML = "";
+      data.messages.forEach((m) => list.appendChild(makeItem(m)));
+
+      oldestTime = data.messages.length ? data.messages[0].createdAt : null;
+      olderBtn.style.display = data.hasMore ? "inline" : "none";
+      status.textContent = "In room: " + currentRoom;
+    });
+
+    // a page of older messages, added on top
+    socket.on("older", (data) => {
+      const fragment = document.createDocumentFragment();
+      data.messages.forEach((m) => fragment.appendChild(makeItem(m)));
+      list.insertBefore(fragment, list.firstChild);
+
+      if (data.messages.length) {
+        oldestTime = data.messages[0].createdAt;
+      }
+      olderBtn.style.display = data.hasMore ? "inline" : "none";
+    });
+
+    // a new live message
+    socket.on("chat", (msg) => {
+      list.appendChild(makeItem(msg));
+    });
+
+    socket.on("error-message", (text) => {
+      status.textContent = text;
+    });
+
+    document.getElementById("join").onclick = () => {
+      const room = document.getElementById("room").value.trim();
+      if (!room) return;
+
+      currentRoom = room;
+      socket.emit("join", room);
+    };
+
+    olderBtn.onclick = () => {
+      if (oldestTime) socket.emit("load-older", oldestTime);
+    };
+
+    document.getElementById("send").onclick = () => {
+      if (!currentRoom) {
+        status.textContent = "Join a room first.";
+        return;
+      }
+
+      const name = document.getElementById("name").value || "Anonymous";
+      const text = document.getElementById("msg").value;
+      if (!text.trim()) return;
+
+      socket.emit("chat", { name, text });
+      document.getElementById("msg").value = "";
+    };
+  </script>
+</body>
+</html>

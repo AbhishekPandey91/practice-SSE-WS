@@ -1,13 +1,14 @@
-scaling with Redis pub/sub.
+# Scaling with Redis pub/sub
 
-What we have now
+## What we have now
 
-Right now you run one server. Every user connects to that one server, so io.to(room).emit(...) reaches everyone in the room. Simple.
+Right now you run one server. Every user connects to that one server, so `io.to(room).emit(...)` reaches everyone in the room. Simple.
 
-The problem: one server is not enough
+## The problem: one server is not enough
 
-When an app gets many users (say 100,000), one server can't hold all those open connections. So you run multiple servers (say 3) and put a load balancer in front. It sends each new user to one of the servers.
+When an app gets many users (say 100,000), one server can't hold all those open connections. So you run multiple servers (say 3) and put a **load balancer** in front. It sends each new user to one of the servers.
 
+```
 User A ──┐
          ├── Server 1
 User B ──┘
@@ -15,78 +16,92 @@ User B ──┘
 User C ──── Server 2
 
 User D ──── Server 3
+```
 
-Why chat breaks
+## Why chat breaks
 
-Say User A and User C are both in room cricket, but:
+Say User A and User C are both in room `cricket`, but:
 
-User A is connected to Server 1
-User C is connected to Server 2
+- User A is connected to **Server 1**
+- User C is connected to **Server 2**
 
-User A sends a message. Server 1 runs io.to("cricket").emit(...). But Server 1 only knows about its own connections. It can't see User C at all.
+User A sends a message. Server 1 runs `io.to("cricket").emit(...)`. But Server 1 only knows about **its own** connections. It can't see User C at all.
 
-Result: User C never gets the message.
+**Result:** User C never gets the message.
 
-The solution: a message bus
+## The solution: a message bus
 
-We need a way for servers to talk to each other. The usual choice is Redis with pub/sub:
+We need a way for servers to talk to **each other**. The usual choice is **Redis** with **pub/sub**:
 
-Redis: a very fast in-memory data store that runs as a separate service
-Pub/sub (publish/subscribe): servers publish a message to a channel, and every server subscribed to that channel receives it
+- **Redis**: a very fast in-memory data store that runs as a separate service
+- **Pub/sub** (publish/subscribe): servers **publish** a message to a channel, and every server **subscribed** to that channel receives it
 
-The new flow
-User A sends a message to Server 1
-Server 1 publishes it to Redis
-Redis passes it to all servers (Server 1, 2, 3)
-Each server sends it to its own users in that room
-User C (on Server 2) gets the message
+## The new flow
 
-Good news
+1. User A sends a message to Server 1
+2. Server 1 **publishes** it to Redis
+3. Redis passes it to **all** servers (Server 1, 2, 3)
+4. Each server sends it to **its own** users in that room
+5. User C (on Server 2) gets the message
 
-Socket.IO has an official Redis adapter. You add a few lines, and io.to(room).emit(...) starts working across all servers. You don't change your chat code.
+## Good news
 
-Key idea: one server only knows its own users, so servers share messages through Redis pub/sub.
+Socket.IO has an official **Redis adapter**. You add a few lines, and `io.to(room).emit(...)` starts working across all servers. You don't change your chat code.
 
-Step 11: Build it with the Redis adapter (Upstash)
+**Key idea:** one server only knows its own users, so servers share messages through Redis pub/sub.
+
+---
+
+# Step 11: Build it with the Redis adapter (Upstash)
 
 Yes, you can use Upstash. It supports pub/sub over its normal Redis connection, which is what the adapter needs. You don't have to install Redis or Docker.
 
-One important point: Upstash gives you two kinds of URL. You need the Redis one (rediss://...), not the REST one (https://...). The REST URL doesn't support the subscribe part of pub/sub.
+One important point: Upstash gives you **two kinds of URL**. You need the Redis one (`rediss://...`), not the REST one (`https://...`). The REST URL doesn't support the subscribe part of pub/sub.
 
 Every file below is complete. Nothing refers to an earlier step.
 
-1. Get your Redis URL
+## 1. Get your Redis URL
 
-In the Upstash dashboard, open your database. In the connection section, find the TCP / Redis URL (some views show it with a Node.js tab). It looks like this:
+In the Upstash dashboard, open your database. In the connection section, find the **TCP / Redis URL** (some views show it with a Node.js tab). It looks like this:
 
+```
 rediss://default:YOUR_PASSWORD@YOUR_HOST.upstash.io:6379
+```
 
-Note the double s in rediss: it means a secure (TLS) connection.
+Note the double `s` in `rediss`: it means a secure (TLS) connection.
 
-2. Folder setup
+## 2. Folder setup
 
-In Scaling/redis, run:
+In `Scaling/redis`, run:
 
+```
 npm init -y
 npm install socket.io redis @socket.io/redis-adapter dotenv
+```
 
 Your folder will end up like this:
 
+```
 Scaling/redis
 ├── .env
 ├── index.html
 ├── package.json
 └── server.js
-3. .env
+```
 
-Keep your secret URL here, not inside server.js:
+## 3. `.env`
 
+Keep your secret URL here, not inside `server.js`:
+
+```
 REDIS_URL=rediss://default:YOUR_PASSWORD@YOUR_HOST.upstash.io:6379
+```
 
-Paste your real URL. If you ever put this project on GitHub, add .env to .gitignore, because the URL contains your password.
+Paste your real URL. If you ever put this project on GitHub, add `.env` to `.gitignore`, because the URL contains your password.
 
-4. server.js
-js
+## 4. `server.js`
+
+```js
 require("dotenv").config();
 
 const http = require("http");
@@ -168,8 +183,11 @@ Promise.all([pubClient.connect(), subClient.connect()])
     console.error("Could not connect to Redis:", err.message);
     process.exit(1);
   });
-5. index.html
-html
+```
+
+## 5. `index.html`
+
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -247,45 +265,53 @@ html
   </script>
 </body>
 </html>
-What is new in this step
-dotenv loads REDIS_URL from .env into process.env
-process.env.PORT || 3000 lets us pick the port at startup, so we can run two copies
-pubClient publishes messages to Redis. subClient listens for messages. Redis needs a separate connection for listening, so duplicate() makes a second one
-io.adapter(createAdapter(pubClient, subClient)) is the key line. After it, io.to(room).emit(...) reaches users on every server, not only this one
-We start server.listen after Redis connects, so the server never runs without the adapter
-server-info and the server: PORT field are only for learning. They show you which server handled each message
-6. Run two servers
+```
 
-Open two terminals in Scaling/redis (PowerShell):
+## What is new in this step
+
+- `dotenv` loads `REDIS_URL` from `.env` into `process.env`
+- `process.env.PORT || 3000` lets us pick the port at startup, so we can run two copies
+- `pubClient` publishes messages to Redis. `subClient` listens for messages. Redis needs a separate connection for listening, so `duplicate()` makes a second one
+- `io.adapter(createAdapter(pubClient, subClient))` is the key line. After it, `io.to(room).emit(...)` reaches users on **every** server, not only this one
+- We start `server.listen` **after** Redis connects, so the server never runs without the adapter
+- `server-info` and the `server: PORT` field are only for learning. They show you which server handled each message
+
+## 6. Run two servers
+
+Open two terminals in `Scaling/redis` (PowerShell):
 
 Terminal 1:
 
+```
 $env:PORT=3001; node server.js
+```
 
 Terminal 2:
 
+```
 $env:PORT=3002; node server.js
+```
 
-Each should print Connected to Redis, then Server running on http://localhost:3001 (and 3002).
+Each should print `Connected to Redis`, then `Server running on http://localhost:3001` (and `3002`).
 
-7. Test it
-Open http://localhost:3001 in one tab and http://localhost:3002 in another. Open them from these addresses, not from Live Server
-In both tabs, join the same room (say cricket)
-Send a message from the 3001 tab
+## 7. Test it
 
-The message appears in both tabs. The line on the 3002 tab will say [server 3001], which proves the message came from the other server through Redis.
+1. Open **http://localhost:3001** in one tab and **http://localhost:3002** in another. Open them from these addresses, not from Live Server
+2. In both tabs, join the same room (say `cricket`)
+3. Send a message from the 3001 tab
 
-8. See the problem for yourself
+The message appears in both tabs. The line on the 3002 tab will say `[server 3001]`, which proves the message came from the other server through Redis.
 
-Stop both servers. In server.js, put // in front of the line io.adapter(createAdapter(pubClient, subClient));. Start both again and repeat the test. Now the message stays only on its own server. Remove the // to fix it.
+## 8. See the problem for yourself
 
-If something goes wrong
-Could not connect to Redis: check that the URL starts with rediss:// and the password is correct
-REDIS_URL is missing: the .env file must be in the same folder as server.js, and you must start node server.js from that folder
-Slow first connect: Upstash is a remote server, so it can take a moment
+Stop both servers. In `server.js`, put `//` in front of the line `io.adapter(createAdapter(pubClient, subClient));`. Start both again and repeat the test. Now the message stays only on its own server. Remove the `//` to fix it.
+
+## If something goes wrong
+
+- **`Could not connect to Redis`**: check that the URL starts with `rediss://` and the password is correct
+- **`REDIS_URL is missing`**: the `.env` file must be in the same folder as `server.js`, and you must start `node server.js` from that folder
+- **Slow first connect**: Upstash is a remote server, so it can take a moment
 
 Upstash's free plan has usage limits, but this tiny test uses very few commands.
 
-Key idea: one line, io.adapter(createAdapter(pubClient, subClient)), makes your room code work across many servers, using Upstash as the message bus.
-
-REDIS_URL="rediss://default:gQAAAAAAAv_JAAIgcDFhNjhiN2IwYmU4Y2Q0ZjFjYWExMWNkZTJiMTdjYTIyNA@prime-wildcat-196553.upstash.io:6379"
+**Key idea:** one line, `io.adapter(createAdapter(pubClient, subClient))`, makes your room code work across many servers, using Upstash as the message bus.
